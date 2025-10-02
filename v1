@@ -1,0 +1,400 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <Adafruit_Sensor.h>
+#include <Adafruit_ADXL345_U.h>
+
+// ==================== HARDWARE ====================
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+Adafruit_ADXL345_Unified accel = Adafruit_ADXL345_Unified(12345);
+
+// Pines - Configuración optimizada
+#define TRIG_PIN 5
+#define ECHO_PIN 18
+#define BUZZER_PIN 13
+
+// LED RGB - Módulo CNT1 (Ánodo común - V+)
+#define R_LED 25
+#define G_LED 26
+#define B_LED 27
+
+// ==================== CONSTANTES ====================
+#define MAX_DISTANCE 400
+#define MIN_DISTANCE 2
+#define TIMEOUT 30000
+#define DISTANCIA_DETECCION 50
+#define UMBRAL_MOVIMIENTO 15.0
+#define DURACION_ALARMA 3000
+
+// ==================== VARIABLES ====================
+float distanciaAnterior = 0;
+float aceleracionAnterior = 0;
+bool alarmaActiva = false;
+unsigned long tiempoAlarma = 0;
+const float ALPHA = 0.3;
+
+// ==================== PWM ====================
+void setupPWM(uint8_t pin) {
+  ledcAttach(pin, 5000, 8);
+}
+
+// ==================== LED (ÁNODO COMÚN) ====================
+void setLED(uint8_t r, uint8_t g, uint8_t b) {
+  // Ánodo común: invertir valores (255 = apagado, 0 = encendido)
+  ledcWrite(R_LED, 255 - r);
+  ledcWrite(G_LED, 255 - g);
+  ledcWrite(B_LED, 255 - b);
+}
+
+void apagarLED() {
+  setLED(0, 0, 0);  // Todo a 0 = apagado
+}
+
+// ==================== ULTRASONIDO ====================
+float medirDistanciaCM() {
+  float suma = 0;
+  int medicionesValidas = 0;
+  
+  for (int i = 0; i < 3; i++) {
+    digitalWrite(TRIG_PIN, LOW);
+    delayMicroseconds(2);
+    digitalWrite(TRIG_PIN, HIGH);
+    delayMicroseconds(10);
+    digitalWrite(TRIG_PIN, LOW);
+    
+    long duracion = pulseIn(ECHO_PIN, HIGH, TIMEOUT);
+    
+    if (duracion > 0) {
+      float distancia = duracion * 0.034 / 2;
+      if (distancia >= MIN_DISTANCE && distancia <= MAX_DISTANCE) {
+        suma += distancia;
+        medicionesValidas++;
+      }
+    }
+    if (i < 2) delay(10);
+  }
+  
+  if (medicionesValidas > 0) {
+    float distanciaPromedio = suma / medicionesValidas;
+    if (distanciaAnterior > 0) {
+      distanciaPromedio = ALPHA * distanciaPromedio + (1 - ALPHA) * distanciaAnterior;
+    }
+    distanciaAnterior = distanciaPromedio;
+    return distanciaPromedio;
+  }
+  return distanciaAnterior > 0 ? distanciaAnterior : MAX_DISTANCE;
+}
+
+// ==================== CONTROL LED ====================
+void controlLED(String estado) {
+  static String estadoAnterior = "";
+  
+  if (estado != estadoAnterior) {
+    apagarLED();
+    delay(100);
+    estadoAnterior = estado;
+  }
+  
+  if (estado == "PELIGRO") {
+    setLED(255, 0, 0);  // Rojo máximo
+  } 
+  else if (estado == "ABASTECIENDO") {
+    setLED(0, 0, 255);  // Azul máximo
+  } 
+  else if (estado == "ZONA_LIBRE") {
+    setLED(0, 255, 0);  // Verde máximo
+  }
+}
+
+// ==================== MELODÍAS BUZZER ====================
+void melodiaDivertida() {
+  static unsigned long tiempoInicio = 0;
+  static bool iniciado = false;
+  
+  if (!iniciado) {
+    tiempoInicio = millis();
+    iniciado = true;
+  }
+  
+  unsigned long t = millis() - tiempoInicio;
+  
+  if (t < 180) {
+    ledcWriteTone(BUZZER_PIN, 659);
+  } 
+  else if (t < 220) {
+    ledcWrite(BUZZER_PIN, 0);
+  }
+  else if (t < 400) {
+    ledcWriteTone(BUZZER_PIN, 784);
+  }
+  else if (t < 440) {
+    ledcWrite(BUZZER_PIN, 0);
+  }
+  else if (t < 620) {
+    ledcWriteTone(BUZZER_PIN, 880);
+  }
+  else if (t < 660) {
+    ledcWrite(BUZZER_PIN, 0);
+  }
+  else if (t < 840) {
+    ledcWriteTone(BUZZER_PIN, 988);
+  }
+  else if (t < 880) {
+    ledcWrite(BUZZER_PIN, 0);
+  }
+  else if (t < 1100) {
+    ledcWriteTone(BUZZER_PIN, 1047);
+  }
+  else if (t < 2500) {
+    ledcWrite(BUZZER_PIN, 0);
+  }
+  else {
+    iniciado = false;
+  }
+}
+
+void alarmaPeligro() {
+  static unsigned long tiempoInicio = 0;
+  static bool iniciado = false;
+  
+  if (!iniciado) {
+    tiempoInicio = millis();
+    iniciado = true;
+  }
+  
+  unsigned long t = millis() - tiempoInicio;
+  
+  if (t < 60) {
+    ledcWriteTone(BUZZER_PIN, 1800);
+  }
+  else if (t < 120) {
+    ledcWriteTone(BUZZER_PIN, 2400);
+  }
+  else if (t < 180) {
+    ledcWriteTone(BUZZER_PIN, 3200);
+  }
+  else if (t < 240) {
+    ledcWriteTone(BUZZER_PIN, 2400);
+  }
+  else if (t < 300) {
+    ledcWriteTone(BUZZER_PIN, 1800);
+  }
+  else if (t < 320) {
+    ledcWrite(BUZZER_PIN, 0);
+  }
+  else {
+    iniciado = false;
+  }
+}
+
+// ==================== CONTROL BUZZER ====================
+void controlBuzzer(String estado) {
+  static String estadoAnterior = "";
+  
+  if (estado != estadoAnterior) {
+    ledcWrite(BUZZER_PIN, 0);
+    delay(20);
+    estadoAnterior = estado;
+  }
+  
+  if (estado == "PELIGRO") {
+    alarmaPeligro();
+  } 
+  else if (estado == "ABASTECIENDO") {
+    melodiaDivertida();
+  } 
+  else {
+    ledcWrite(BUZZER_PIN, 0);
+  }
+}
+
+// ==================== LCD ====================
+void actualizarLCD(String estado, float distancia = 0) {
+  static String estadoAnterior = "";
+  
+  if (estado != estadoAnterior) {
+    lcd.clear();
+    estadoAnterior = estado;
+  }
+  
+  if (estado == "PELIGRO") {
+    lcd.setCursor(0, 0);
+    lcd.print("    PELIGRO!    ");
+    lcd.setCursor(0, 1);
+    lcd.print(" MOVIMIENTO!!!  ");
+  } 
+  else if (estado == "ABASTECIENDO") {
+    lcd.setCursor(0, 0);
+    lcd.print(" ABASTECIENDO   ");
+    lcd.setCursor(0, 1);
+    lcd.print("Dist: ");
+    lcd.print(distancia, 1);
+    lcd.print(" cm     ");
+  } 
+  else if (estado == "ZONA_LIBRE") {
+    lcd.setCursor(0, 0);
+    lcd.print("   ZONA LIBRE   ");
+    lcd.setCursor(0, 1);
+    lcd.print("  Sin objetos   ");
+  }
+}
+
+// ==================== SETUP ====================
+void setup() {
+  Serial.begin(115200);
+  Serial.println("\n╔═══════════════════════════════════╗");
+  Serial.println("║  SISTEMA DETECCION DE DRONES     ║");
+  Serial.println("║  Version: 1.0 Final               ║");
+  Serial.println("╚═══════════════════════════════════╝\n");
+  
+  // LCD
+  Wire.begin();
+  lcd.init();
+  lcd.backlight();
+  lcd.setCursor(0, 0);
+  lcd.print("Iniciando...");
+  delay(1000);
+
+  // ADXL345
+  Serial.print("Inicializando ADXL345... ");
+  if (!accel.begin()) {
+    Serial.println("ERROR");
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("ERROR: ADXL345");
+    lcd.setCursor(0, 1);
+    lcd.print("Verificar conex.");
+    while (1) delay(1000);
+  }
+  accel.setRange(ADXL345_RANGE_16_G);
+  Serial.println("OK");
+
+  // Ultrasonido
+  Serial.print("Configurando ultrasonido... ");
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  digitalWrite(TRIG_PIN, LOW);
+  Serial.println("OK");
+
+  // PWM
+  Serial.print("Configurando PWM... ");
+  setupPWM(BUZZER_PIN);
+  setupPWM(R_LED);
+  setupPWM(G_LED);
+  setupPWM(B_LED);
+  Serial.println("OK");
+
+  // Test LED
+  lcd.setCursor(0, 1);
+  lcd.print("Test LED RGB... ");
+  Serial.println("\n--- Test LED RGB ---");
+  
+  apagarLED();
+  delay(500);
+  
+  Serial.print("Rojo... ");
+  setLED(255, 0, 0);
+  delay(800);
+  Serial.println("OK");
+  
+  apagarLED();
+  delay(200);
+  
+  Serial.print("Verde... ");
+  setLED(0, 255, 0);
+  delay(800);
+  Serial.println("OK");
+  
+  apagarLED();
+  delay(200);
+  
+  Serial.print("Azul... ");
+  setLED(0, 0, 255);
+  delay(800);
+  Serial.println("OK");
+  
+  apagarLED();
+  delay(200);
+
+  // Test Buzzer
+  lcd.setCursor(0, 1);
+  lcd.print("Test buzzer...  ");
+  Serial.print("Test buzzer... ");
+  ledcWriteTone(BUZZER_PIN, 523);
+  delay(120);
+  ledcWriteTone(BUZZER_PIN, 659);
+  delay(120);
+  ledcWriteTone(BUZZER_PIN, 784);
+  delay(120);
+  ledcWriteTone(BUZZER_PIN, 1047);
+  delay(150);
+  ledcWrite(BUZZER_PIN, 0);
+  Serial.println("OK");
+
+  lcd.clear();
+  lcd.print("Sistema Listo!");
+  Serial.println("\n✓ Sistema inicializado correctamente");
+  Serial.println("══════════════════════════════════════\n");
+  delay(1500);
+  lcd.clear();
+}
+
+// ==================== LOOP ====================
+void loop() {
+  // Leer acelerómetro
+  sensors_event_t event;
+  accel.getEvent(&event);
+
+  float x = event.acceleration.x;
+  float y = event.acceleration.y;
+  float z = event.acceleration.z;
+  float aceleracionTotal = sqrt(x*x + y*y + z*z);
+  float cambioAceleracion = abs(aceleracionTotal - aceleracionAnterior);
+  
+  // Leer distancia
+  float distancia = medirDistanciaCM();
+
+  // Detectar movimiento brusco
+  if (cambioAceleracion > UMBRAL_MOVIMIENTO) {
+    alarmaActiva = true;
+    tiempoAlarma = millis();
+    Serial.println(">>> ALERTA: MOVIMIENTO BRUSCO <<<");
+  }
+  
+  // Determinar estado
+  String estadoActual = "";
+  
+  if (alarmaActiva && (millis() - tiempoAlarma < DURACION_ALARMA)) {
+    estadoActual = "PELIGRO";
+  } 
+  else if (distancia > MIN_DISTANCE && distancia < DISTANCIA_DETECCION) {
+    alarmaActiva = false;
+    estadoActual = "ABASTECIENDO";
+  } 
+  else {
+    alarmaActiva = false;
+    estadoActual = "ZONA_LIBRE";
+  }
+
+  // Actualizar salidas
+  controlBuzzer(estadoActual);
+  controlLED(estadoActual);
+  actualizarLCD(estadoActual, distancia);
+
+  // Guardar valores
+  aceleracionAnterior = aceleracionTotal;
+
+  // Debug cada 10 ciclos
+  static int contador = 0;
+  if (contador++ % 10 == 0) {
+    Serial.print("[");
+    Serial.print(estadoActual);
+    Serial.print("] Dist:");
+    Serial.print(distancia, 1);
+    Serial.print("cm | Acel:");
+    Serial.print(aceleracionTotal, 2);
+    Serial.print(" | Δ:");
+    Serial.println(cambioAceleracion, 2);
+  }
+
+  delay(50);
+}
